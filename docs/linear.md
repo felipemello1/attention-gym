@@ -19,7 +19,8 @@ including paged, staged and context-parallel calls, choose the kernels with
 `kernel_options["backend"]`:
 
 - `"auto"` (default) uses warpdrive when CuTeDSL is installed and supports the GPU: SM100, SM103,
-  or SM107 with CuTeDSL 4.8 or newer. Otherwise it uses Triton.
+  or SM107 with CuTeDSL 4.8 or newer (except `chunk_gdn(..., out_dtype=torch.float32)`, which
+  always runs Triton). Otherwise it uses Triton.
 - `"fused"` selects the Triton kernels (CUDA capability 8.0 or newer). They do not need CuTeDSL.
 - `"warpdrive"` selects the CuTeDSL kernels. Install the `[linear]` extra; unsupported calls raise
   rather than switching to Triton.
@@ -141,7 +142,7 @@ output, final_state = chunk_gdn(query, key, value, gate, beta, output_final_stat
   shaped `[num_slots, H, V, K]` selected by `state_indices`.
 - Autograd for the reference and fused chunk implementations, including initial-state gradients.
 - Q/K/V share one dtype. FP16 and BF16 inputs use FP32 recurrence math and state while returning
-  output in the Q dtype.
+  output in the Q dtype (or FP32 when `chunk_gdn(..., out_dtype=torch.float32)` is requested).
 - Gate and beta may use independent floating dtypes and are converted to the recurrence compute
   dtype. A provided initial state uses FP32 for low-precision QKV.
 - FP64 reference inputs retain FP64 recurrence math and state.

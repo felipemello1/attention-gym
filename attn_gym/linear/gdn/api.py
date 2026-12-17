@@ -51,6 +51,7 @@ def chunk_gdn(
     cu_seqlens: torch.Tensor | None = None,
     scale: float | None = None,
     output_final_state: bool = False,
+    out_dtype: torch.dtype | None = None,
     impl: Impl | str = Impl.FUSED,
     kernel_options: KernelOptions | Mapping[str, object] | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
@@ -82,13 +83,19 @@ def chunk_gdn(
             unspecified.
         scale: Query scale. Defaults to ``1 / sqrt(K)``.
         output_final_state: Return the final recurrent state with the output.
+        out_dtype: ``None`` (default) or ``q.dtype`` returns the output in ``q.dtype``.
+            ``torch.float32`` returns the fp32 accumulator unrounded. On CUDA,
+            ``out_dtype=torch.float32`` runs the Triton backend under ``backend="auto"``
+            and raises ``NotImplementedError`` under ``backend="warpdrive"``; backward
+            still casts ``d_output`` to ``v.dtype``.
         impl: ``"fused"`` (default) uses a registered device handler if available. Otherwise
             it uses the optimized CUDA chunk kernels that
             ``kernel_options["backend"]`` selects, on CUDA capability 8.0+ with FP16/BF16 QKV
             and equal ``K = V`` of 64 or 128; ``"reference"`` uses eager PyTorch.
         kernel_options: Passed unchanged to registered handlers. On CUDA, ``"backend": "auto"``
             (default) uses warpdrive on supported SM100-family
-            GPUs with CuTeDSL installed, and Triton elsewhere. Select ``"fused"`` or
+            GPUs with CuTeDSL installed (except ``out_dtype=torch.float32``, which uses Triton),
+            and Triton elsewhere. Select ``"fused"`` or
             ``"warpdrive"`` to require that backend (see "Chunk backend selection" in
             ``docs/linear.md``). With an explicit warpdrive backend,
             ``split_forward`` and ``split_backward`` enable approximate forgetting-horizon
@@ -100,12 +107,16 @@ def chunk_gdn(
             final state and gradients bitwise independent of its neighbors.
 
     Returns:
-        The output in ``q.dtype`` and either the final recurrent state or ``None``.
+        The output in ``q.dtype`` (or ``out_dtype`` when set) and either the final recurrent
+        state or ``None``.
     """
     selected_impl = resolve_impl(impl)
     validate_gdn_inputs(q, k, v, gate, beta, initial_state, cu_seqlens)
+    if out_dtype is not None and out_dtype not in (q.dtype, torch.float32):
+        raise ValueError(f"Unsupported out_dtype {out_dtype}; expected None, {q.dtype}, or torch.float32")
     scale = resolve_scale(scale, q.shape[-1])
     if selected_impl is Impl.FUSED:
+        extra = {} if out_dtype is None else {"out_dtype": out_dtype}
         return dispatch_fused(
             "chunk_gdn",
             q.device,
@@ -120,6 +131,7 @@ def chunk_gdn(
             scale=scale,
             output_final_state=output_final_state,
             kernel_options=kernel_options,
+            **extra,
         )
 
     resolve_chunk_kernel_options(kernel_options, SPLIT_OPTION_SPEC, op_name="chunk_gdn")
@@ -135,6 +147,7 @@ def chunk_gdn(
         initial_state=initial_state,
         cu_seqlens=cu_seqlens,
         output_final_state=output_final_state,
+        out_dtype=out_dtype,
     )
 
 
@@ -149,11 +162,24 @@ def _chunk_gdn_cuda(
     cu_seqlens: torch.Tensor | None,
     scale: float,
     output_final_state: bool,
+    out_dtype: torch.dtype | None = None,
     kernel_options: KernelOptions | Mapping[str, object] | None,
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
     options = resolve_chunk_kernel_options(kernel_options, SPLIT_OPTION_SPEC, op_name="chunk_gdn")
     gate, beta, initial_state = cast_to_kernel_dtypes(gate, beta, initial_state)
-    if resolve_chunk_backend(options["backend"], q) == "warpdrive":
+    backend = resolve_chunk_backend(options["backend"], q)
+    if out_dtype == torch.float32 and q.dtype != torch.float32 and backend == "warpdrive":
+        if options["backend"] == "warpdrive":
+            # TODO: add half-width FP32 sO staging (or direct register->GMEM stores) in
+            # gdn_prefill.py so warpdrive supports out_dtype=torch.float32 within its 227 KB
+            # SMEM cap. Payoff: avoids the SM100 Triton fallback (0.221 ms warpdrive vs
+            # 0.612 ms Triton on B=1, T=8192, HK=16, HV=48, D=128 fp16 on GB300).
+            raise NotImplementedError(
+                "out_dtype=torch.float32 is not yet supported by the warpdrive backend; "
+                "use backend='fused' or backend='auto'"
+            )
+        backend = "fused"
+    if backend == "warpdrive":
         return warpdrive_chunk_forward(
             q,
             k,
@@ -179,6 +205,7 @@ def _chunk_gdn_cuda(
         scale=scale,
         output_final_state=output_final_state,
         autotune=should_autotune(options["autotune"]),
+        out_dtype=out_dtype,
     )
 
 

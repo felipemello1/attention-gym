@@ -73,6 +73,7 @@ def reference_delta_rule(
     initial_state: torch.Tensor | None,
     cu_seqlens: torch.Tensor | None,
     output_final_state: bool,
+    out_dtype: torch.dtype | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
     """Run a dense reference op in ``compute_dtype`` under the public packed contract.
 
@@ -81,7 +82,7 @@ def reference_delta_rule(
     terminal offset stay zero. Packed execution is eager-only because it reads device
     offsets on the host before iterating over logical sequences.
     """
-    output_dtype = q.dtype
+    output_dtype = q.dtype if out_dtype is None else out_dtype
     q, k, v, gate, beta = (tensor.to(compute_dtype) for tensor in (q, k, v, gate, beta))
     if initial_state is not None:
         initial_state = initial_state.to(compute_dtype)

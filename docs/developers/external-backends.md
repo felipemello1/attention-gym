@@ -69,7 +69,7 @@ register_device_backend("chunk_gdn", "neuron", my_chunk_gdn)
 
 Handlers are invoked with a fixed call shape after shared semantic validation:
 
-- **`chunk_gdn`:** `handler(q, k, v, gate, beta, initial_state, *, cu_seqlens, scale, output_final_state, kernel_options)`
+- **`chunk_gdn`:** `handler(q, k, v, gate, beta, initial_state, *, cu_seqlens, scale, output_final_state, kernel_options)` (`out_dtype` is passed as a keyword argument only when the caller sets it)
 - **`chunk_kda`:** `handler(q, k, v, gate, beta, initial_state, *, cu_seqlens, scale, output_final_state, fastmath, kernel_options)`
 
 `scale` is resolved to a float, `gate` / `beta` / `initial_state` arrive uncast, and

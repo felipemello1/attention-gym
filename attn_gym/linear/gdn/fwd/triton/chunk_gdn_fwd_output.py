@@ -141,7 +141,7 @@ _chunk_fwd_o = TritonTuner(
         triton.Config({"BK": 64, "BV": 64}, num_warps=4, num_stages=3),
         triton.Config({"BK": 32, "BV": 32}, num_warps=2, num_stages=3),
     ],
-    key=lambda a: (a["H"], a["HV"], a["K"], a["V"], a["q"].dtype, a["IS_VARLEN"]),
+    key=lambda a: (a["H"], a["HV"], a["K"], a["V"], a["q"].dtype, a["o"].dtype, a["IS_VARLEN"]),
     prune=lambda configs, a: [c for c in configs if c.kwargs["BK"] <= a["K"] and c.kwargs["BV"] <= a["V"]],
 )
 
@@ -156,6 +156,7 @@ def chunk_gdn_fwd_output(
     metadata: RaggedChunkMetadata | None,
     *,
     autotune: bool,
+    out_dtype: torch.dtype | None = None,
 ) -> torch.Tensor:
     """Compose dense or packed GQA output without materializing Aqk."""
     if metadata is not None:
@@ -184,7 +185,7 @@ def chunk_gdn_fwd_output(
         raise ValueError("h must contain one fixed-capacity [K,V] entry state per chunk")
 
     validate_chunk_grid_y(chunks, "chunk_gdn")
-    output = torch.empty(v.shape, dtype=v.dtype, device=v.device)
+    output = torch.empty(v.shape, dtype=v.dtype if out_dtype is None else out_dtype, device=v.device)
 
     def grid(meta):
         return (triton.cdiv(value_dim, meta["BV"]), chunks, value_heads)

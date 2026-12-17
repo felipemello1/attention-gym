@@ -76,6 +76,7 @@ def _finish_chunk_gdn_fwd(
     store_final_state: bool = True,
     *,
     autotune: bool,
+    out_dtype: torch.dtype | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
     """Run the state recurrence and output composition from prepared factors.
 
@@ -96,7 +97,9 @@ def _finish_chunk_gdn_fwd(
             metadata,
             store_final_state=store_final_state,
         )
-    output = chunk_gdn_fwd_output(q, k, v_new, h, cumulative_gate, scale, metadata, autotune=autotune)
+    output = chunk_gdn_fwd_output(
+        q, k, v_new, h, cumulative_gate, scale, metadata, autotune=autotune, out_dtype=out_dtype
+    )
     return output, final_state
 
 
@@ -109,6 +112,7 @@ def chunk_gdn_fwd_dense(
     initial_state: torch.Tensor | None,
     scale: float,
     autotune: bool,
+    out_dtype: torch.dtype | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Run the dense B=1 BT64 scalar forward and return output, state, and inverse tape."""
     validate_supported_device(q)
@@ -130,7 +134,7 @@ def chunk_gdn_fwd_dense(
 
     factors = _prepare_chunk_gdn_fwd(k, v, cumulative_gate, beta, None, autotune=autotune)
     output, final_state = _finish_chunk_gdn_fwd(
-        q, k, factors, cumulative_gate, initial_state, None, scale, autotune=autotune
+        q, k, factors, cumulative_gate, initial_state, None, scale, autotune=autotune, out_dtype=out_dtype
     )
     return output, final_state, factors.inverse
 
@@ -144,9 +148,12 @@ def _gdn_chunk_fwd_cuda(
     initial_state: torch.Tensor | None,
     scale: float,
     autotune: bool,
+    out_dtype: torch.dtype | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Registered dense forward without a public final-state output."""
-    output, _state, inverse = chunk_gdn_fwd_dense(q, k, v, cumulative_gate, beta, initial_state, scale, autotune)
+    output, _state, inverse = chunk_gdn_fwd_dense(
+        q, k, v, cumulative_gate, beta, initial_state, scale, autotune, out_dtype=out_dtype
+    )
     return output, inverse
 
 
@@ -159,9 +166,12 @@ def _gdn_chunk_fwd_with_state_cuda(
     initial_state: torch.Tensor | None,
     scale: float,
     autotune: bool,
+    out_dtype: torch.dtype | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Registered dense forward with final state and inverse tape."""
-    return chunk_gdn_fwd_dense(q, k, v, cumulative_gate, beta, initial_state, scale, autotune)
+    return chunk_gdn_fwd_dense(
+        q, k, v, cumulative_gate, beta, initial_state, scale, autotune, out_dtype=out_dtype
+    )
 
 
 def chunk_gdn_fwd_packed(
@@ -175,6 +185,7 @@ def chunk_gdn_fwd_packed(
     scale: float,
     autotune: bool,
     store_final_state: bool = True,
+    out_dtype: torch.dtype | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor]:
     """Run fixed-capacity packed scalar forward and return output, state, and inverse tape.
 
@@ -205,6 +216,7 @@ def chunk_gdn_fwd_packed(
         scale,
         store_final_state,
         autotune=autotune,
+        out_dtype=out_dtype,
     )
     return output, final_state, factors.inverse
 
@@ -221,6 +233,7 @@ def _gdn_chunk_fwd_packed_cuda(
     capacity: int,
     scale: float,
     autotune: bool,
+    out_dtype: torch.dtype | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Registered packed forward without a public final-state output."""
     metadata = RaggedChunkMetadata(cu_seqlens, chunk_offsets, capacity, 64)
@@ -235,6 +248,7 @@ def _gdn_chunk_fwd_packed_cuda(
         scale,
         autotune,
         store_final_state=False,
+        out_dtype=out_dtype,
     )
     return output, inverse
 
@@ -251,10 +265,13 @@ def _gdn_chunk_fwd_packed_with_state_cuda(
     capacity: int,
     scale: float,
     autotune: bool,
+    out_dtype: torch.dtype | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Registered packed forward with final state and inverse tape."""
     metadata = RaggedChunkMetadata(cu_seqlens, chunk_offsets, capacity, 64)
-    return chunk_gdn_fwd_packed(q, k, v, cumulative_gate, beta, initial_state, metadata, scale, autotune)
+    return chunk_gdn_fwd_packed(
+        q, k, v, cumulative_gate, beta, initial_state, metadata, scale, autotune, out_dtype=out_dtype
+    )
 
 
 def _gdn_chunk_fwd_packed_paged_cuda(
