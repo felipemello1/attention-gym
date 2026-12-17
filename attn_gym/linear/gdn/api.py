@@ -51,6 +51,7 @@ def chunk_gdn(
     cu_seqlens: torch.Tensor | None = None,
     scale: float | None = None,
     output_final_state: bool = False,
+    out_dtype: torch.dtype | None = None,
     impl: Impl | str = Impl.FUSED,
     kernel_options: KernelOptions | Mapping[str, object] | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
@@ -104,6 +105,8 @@ def chunk_gdn(
     """
     selected_impl = resolve_impl(impl)
     validate_gdn_inputs(q, k, v, gate, beta, initial_state, cu_seqlens)
+    if out_dtype is not None and out_dtype not in (q.dtype, torch.float32):
+        raise ValueError(f"Unsupported out_dtype {out_dtype}; expected None, {q.dtype}, or torch.float32")
     scale = resolve_scale(scale, q.shape[-1])
     if selected_impl is Impl.FUSED:
         return dispatch_fused(
@@ -119,6 +122,7 @@ def chunk_gdn(
             cu_seqlens=cu_seqlens,
             scale=scale,
             output_final_state=output_final_state,
+            out_dtype=out_dtype,
             kernel_options=kernel_options,
         )
 
@@ -135,6 +139,7 @@ def chunk_gdn(
         initial_state=initial_state,
         cu_seqlens=cu_seqlens,
         output_final_state=output_final_state,
+        out_dtype=out_dtype,
     )
 
 
@@ -149,10 +154,33 @@ def _chunk_gdn_cuda(
     cu_seqlens: torch.Tensor | None,
     scale: float,
     output_final_state: bool,
+    out_dtype: torch.dtype | None = None,
     kernel_options: KernelOptions | Mapping[str, object] | None,
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
     options = resolve_chunk_kernel_options(kernel_options, SPLIT_OPTION_SPEC, op_name="chunk_gdn")
     gate, beta, initial_state = cast_to_kernel_dtypes(gate, beta, initial_state)
+    wants_fp32_out = out_dtype == torch.float32 and q.dtype != torch.float32
+    if wants_fp32_out:
+        if options["backend"] == "warpdrive":
+            # TODO: add half-width FP32 sO staging (or direct register->GMEM stores) in
+            # gdn_prefill.py so warpdrive supports out_dtype=torch.float32 within its 227 KB SMEM cap.
+            raise NotImplementedError(
+                "out_dtype=torch.float32 is not yet supported by the warpdrive backend; "
+                "use backend='fused' or backend='auto'"
+            )
+        return fused_chunk_forward(
+            q,
+            k,
+            v,
+            gate,
+            beta,
+            initial_state,
+            cu_seqlens=cu_seqlens,
+            scale=scale,
+            output_final_state=output_final_state,
+            autotune=should_autotune(options["autotune"]),
+            out_dtype=out_dtype,
+        )
     if resolve_chunk_backend(options["backend"], q) == "warpdrive":
         return warpdrive_chunk_forward(
             q,
@@ -179,6 +207,7 @@ def _chunk_gdn_cuda(
         scale=scale,
         output_final_state=output_final_state,
         autotune=should_autotune(options["autotune"]),
+        out_dtype=out_dtype,
     )
 
 

@@ -23,7 +23,7 @@ from attn_gym.linear.types import SpecDecodeCheckpoints, StateCheckpoints
 
 _CHUNK_ARGS = (
     "(Tensor q, Tensor k, Tensor v, Tensor cumulative_gate, Tensor beta, "
-    "Tensor? initial_state, float scale, bool autotune)"
+    "Tensor? initial_state, float scale, bool autotune, ScalarType? out_dtype=None)"
 )
 torch.library.define("attn_gym::gdn_chunk_fwd", _CHUNK_ARGS + " -> (Tensor, Tensor)")
 torch.library.define(
@@ -46,7 +46,7 @@ torch.library.define(
 _CHUNK_PACKED_ARGS = (
     "(Tensor q, Tensor k, Tensor v, Tensor cumulative_gate, Tensor beta, "
     "Tensor? initial_state, Tensor cu_seqlens, Tensor chunk_offsets, SymInt capacity, "
-    "float scale, bool autotune)"
+    "float scale, bool autotune, ScalarType? out_dtype=None)"
 )
 torch.library.define(
     "attn_gym::gdn_chunk_fwd_packed",
@@ -147,11 +147,12 @@ def _chunk_fwd_fake(
     initial_state: torch.Tensor | None,
     scale: float,
     autotune: bool,
+    out_dtype: torch.dtype | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     del k, cumulative_gate, beta, initial_state, scale, autotune
     inverse = q.new_empty(q.shape[0], q.shape[1], v.shape[2], 64)
     # The chunk fakes mirror the kernels' fresh contiguous outputs, not the input strides.
-    return v.new_empty(v.shape), inverse
+    return v.new_empty(v.shape, dtype=v.dtype if out_dtype is None else out_dtype), inverse
 
 
 @torch.library.register_fake("attn_gym::gdn_chunk_fwd_with_state")
@@ -164,8 +165,11 @@ def _chunk_fwd_with_state_fake(
     initial_state: torch.Tensor | None,
     scale: float,
     autotune: bool,
+    out_dtype: torch.dtype | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    output, inverse = _chunk_fwd_fake(q, k, v, cumulative_gate, beta, initial_state, scale, autotune)
+    output, inverse = _chunk_fwd_fake(
+        q, k, v, cumulative_gate, beta, initial_state, scale, autotune, out_dtype
+    )
     final_state = q.new_empty(q.shape[0], v.shape[2], v.shape[-1], q.shape[-1], dtype=torch.float32)
     return output, final_state, inverse
 
@@ -183,11 +187,12 @@ def _chunk_fwd_packed_fake(
     capacity: int,
     scale: float,
     autotune: bool,
+    out_dtype: torch.dtype | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     del k, cumulative_gate, beta, initial_state, cu_seqlens, chunk_offsets, capacity, scale
     del autotune
     inverse = q.new_empty(q.shape[0], q.shape[1], v.shape[2], 64)
-    return v.new_empty(v.shape), inverse
+    return v.new_empty(v.shape, dtype=v.dtype if out_dtype is None else out_dtype), inverse
 
 
 @torch.library.register_fake("attn_gym::gdn_chunk_fwd_packed_with_state")
@@ -203,6 +208,7 @@ def _chunk_fwd_packed_with_state_fake(
     capacity: int,
     scale: float,
     autotune: bool,
+    out_dtype: torch.dtype | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     output, inverse = _chunk_fwd_packed_fake(
         q,
@@ -216,6 +222,7 @@ def _chunk_fwd_packed_with_state_fake(
         capacity,
         scale,
         autotune,
+        out_dtype,
     )
     final_state = q.new_empty(
         cu_seqlens.shape[0] - 1,
@@ -376,10 +383,11 @@ class _ChunkGDN(torch.autograd.Function):
         scale,
         autotune,
         output_final_state,
+        out_dtype,
     ):
         cumulative_gate = _plain_gate_scan_op(gate.unsqueeze(-1), cu_seqlens, chunk_offsets, False).squeeze(-1)
         if cu_seqlens is None:
-            args = (q, k, v, cumulative_gate, beta, initial_state, scale, autotune)
+            args = (q, k, v, cumulative_gate, beta, initial_state, scale, autotune, out_dtype)
             if output_final_state:
                 output, final_state, inverse = chunk_fwd_with_state_op(*args)
             else:
@@ -397,6 +405,7 @@ class _ChunkGDN(torch.autograd.Function):
                 capacity,
                 scale,
                 autotune,
+                out_dtype,
             )
             if output_final_state:
                 output, final_state, inverse = chunk_fwd_packed_with_state_op(*args)
@@ -436,6 +445,8 @@ class _ChunkGDN(torch.autograd.Function):
         ) = ctx.saved_tensors
         if d_output is None:
             d_output = torch.zeros_like(v)
+        elif d_output.dtype != v.dtype:
+            d_output = d_output.to(v.dtype)
         args = (
             q,
             k,
@@ -457,7 +468,7 @@ class _ChunkGDN(torch.autograd.Function):
         else:
             dq, dk, dv, d_gate, db = chunk_bwd_op(*args)
             d_initial_state = None
-        return dq, dk, dv, d_gate, db, d_initial_state, None, None, None, None, None, None
+        return dq, dk, dv, d_gate, db, d_initial_state, None, None, None, None, None, None, None
 
 
 def _validate_fused_chunk_qkv(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> None:
@@ -485,6 +496,7 @@ def chunk_forward(
     scale: float,
     output_final_state: bool,
     autotune: bool,
+    out_dtype: torch.dtype | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
     """Route dense inputs and invoke the fused scalar chunk forward operator.
 
@@ -516,6 +528,7 @@ def chunk_forward(
         scale,
         autotune,
         output_final_state,
+        out_dtype,
     )
     if output_final_state:
         output, final_state = result
