@@ -116,7 +116,8 @@ def resolve_chunk_kernel_options(
 # NOTE [Default chunk backend]
 # With CuTeDSL installed, auto selects warpdrive on SM100 and SM103, and on SM107 with
 # CuTeDSL 4.8+. Other supported GPUs use Triton. The choice is independent of shape and Q/K/V
-# dtype, though the warpdrive plan follows the packed shape. Explicit requests are never rerouted.
+# dtype, though the warpdrive plan follows the packed shape; chunk_gdn(..., out_dtype=torch.float32)
+# always runs Triton. Explicit requests are never rerouted.
 # See "Chunk backend selection" in docs/linear.md.
 def resolve_chunk_backend(backend: str, q: torch.Tensor) -> Literal["fused", "warpdrive"]:
     """Leave explicit requests unchanged; resolve ``"auto"`` as in NOTE [Default chunk backend]."""
