@@ -8,7 +8,6 @@
 
 from __future__ import annotations
 
-import importlib
 from typing import Literal
 
 import torch
@@ -396,14 +395,22 @@ def is_causal_conv1d_available(device: torch.device | str = "cuda") -> bool:
 
     Example::
 
-        NVIDIA, device="cuda", attn-gym[linear] installed  ->  True
-        NVIDIA, device="cuda", CuTeDSL missing             ->  False
-        ROCm,   device="cuda", Triton installed            ->  True
-        any,    device="cpu"                               ->  False (needs impl="reference")
+        NVIDIA, device="cuda", CuTeDSL installed (attn-gym[linear])  ->  True
+        NVIDIA, device="cuda", CuTeDSL missing                       ->  False
+        ROCm,   device="cuda", Triton installed                      ->  True
+        ROCm,   device="cuda", Triton missing                        ->  False
+        any,    device="cpu"                                         ->  False (needs impl="reference")
+
+    True means the backend imports. It does not mean that a GPU is present or that the backend
+    supports that GPU.
 
     Args:
-        device: Device the model will run on, even if its parameters are still on ``meta``. Only the
-            type is read: the check needs no GPU and does not test whether a GPU is supported.
+        device: Device the model will run on, even if its parameters are still on ``meta``. Only its
+            type is read.
+
+    Raises:
+        RuntimeError: CuTeDSL is installed but cannot load, e.g. the CUDA driver is too old for it.
+            The first forward raises the same error.
     """
     device = torch.device(device)
     if device.type != "cuda":
@@ -411,7 +418,7 @@ def is_causal_conv1d_available(device: torch.device | str = "cuda") -> bool:
     backend = _select_backend(Impl.FUSED, "auto", device, "causal_conv1d", batch_invariant=False)
     try:
         if backend == "triton":
-            importlib.import_module("attn_gym.linear.short_conv.fused")
+            from attn_gym.linear.short_conv import fused  # noqa: F401
         else:
             _import_cutedsl("causal_conv1d")
     except ImportError:
