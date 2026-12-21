@@ -23,6 +23,7 @@ from attn_gym.linear.short_conv import (
     api,
     causal_conv1d,
     causal_conv1d_decode,
+    is_causal_conv1d_available,
     paged_causal_conv1d,
 )
 from attn_gym.linear.short_conv import ops as short_conv_ops
@@ -829,11 +830,10 @@ def test_backend_policy(monkeypatch, hip, backend, batch_invariant, expected):
     """``"auto"`` runs CuTeDSL on NVIDIA and Triton on ROCm, and explicit requests are never
     rerouted. ``batch_invariant`` is a CuTeDSL mode, so NVIDIA's default keeps it there."""
     monkeypatch.setattr(torch.version, "hip", hip)
-    with FakeTensorMode():
-        x = torch.empty(1, device="cuda")
+    device = torch.device("cuda")
     for op in OPERATIONS:
-        assert api._select_backend(Impl.FUSED, backend, x, op, batch_invariant=batch_invariant) == expected, op
-        assert api._select_backend(Impl.REFERENCE, backend, x, op, batch_invariant=batch_invariant) == "reference"
+        assert api._select_backend(Impl.FUSED, backend, device, op, batch_invariant=batch_invariant) == expected, op
+        assert api._select_backend(Impl.REFERENCE, backend, device, op, batch_invariant=batch_invariant) == "reference"
 
 
 @pytest.mark.parametrize(
@@ -900,6 +900,24 @@ def test_fused_on_nvidia_without_cutedsl_raises_instead_of_falling_back(monkeypa
         for run in _fake_cuda_operations(backend="fused"):
             run("fused")
     assert calls == ["triton"] * 3
+
+
+@pytest.mark.parametrize("installed", [True, False], ids=["installed", "missing"])
+@pytest.mark.parametrize(
+    ("hip", "default_backend", "other_backend"),
+    [(None, "cute", "fused"), ("7.0", "fused", "cute")],
+    ids=["nvidia", "rocm"],
+)
+def test_availability_follows_the_default_backend(monkeypatch, hip, default_backend, other_backend, installed):
+    """Only the default backend's module decides the answer, and non-CUDA devices have no fused backend."""
+    monkeypatch.setattr(torch.version, "hip", hip)
+    for backend, imports in ((default_backend, installed), (other_backend, not installed)):
+        # A None entry in sys.modules makes the import raise ModuleNotFoundError.
+        module = SimpleNamespace() if imports else None
+        monkeypatch.setitem(sys.modules, f"attn_gym.linear.short_conv.{backend}", module)
+        monkeypatch.delattr(short_conv, backend, raising=False)
+    assert is_causal_conv1d_available("cuda") is installed
+    assert not is_causal_conv1d_available("cpu")
 
 
 def test_fused_rejects_devices_without_a_fused_backend():
